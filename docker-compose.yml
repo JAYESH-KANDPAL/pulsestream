@@ -107,6 +107,35 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  ws-bridge:
+    build:
+      context: ./services/ws-bridge
+    container_name: pulsestream-ws-bridge
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_ADDR: redis:6379
+      ANOMALY_REDIS_CHANNEL: pulsestream:anomaly-alerts
+      DATABASE_URL: postgres://pulsestream:pulsestream@timescaledb:5432/pulsestream
+    depends_on:
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: ./apps/dashboard
+      args:
+        NEXT_PUBLIC_WS_URL: ws://localhost:8000/ws
+    container_name: pulsestream-dashboard
+    ports:
+      - "3000:3000"
+    depends_on:
+      - ws-bridge
+    restart: unless-stopped
+
 volumes:
   timescaledb-data:
   redis-data:

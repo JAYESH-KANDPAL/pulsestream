@@ -1,147 +1,112 @@
-# PulseStream — Layers 1–3: Distributed Log Ingestion & Real-Time ML Anomaly Detection
+# PulseStream — Distributed Log Ingestion, ML Anomaly Detection & Real-Time Telemetry
 
-PulseStream is a distributed log ingestion and real-time anomaly detection pipeline built with **Go (Fiber + Sarama)**, **Apache Kafka (KRaft)**, **Redis**, **Python (`confluent-kafka` + `scikit-learn`)**, and **TimescaleDB (PostgreSQL)**.
+PulseStream is an end-to-end distributed log ingestion and real-time anomaly detection platform built across four layers: **Go (Fiber + Sarama)**, **Apache Kafka (KRaft)**, **Redis**, **Python (`confluent-kafka` + `scikit-learn`)**, **TimescaleDB (PostgreSQL)**, **FastAPI WebSockets**, and **Next.js (TypeScript + Tailwind CSS)**.
 
-```text
-HTTP Clients ──POST /ingest──▶ Go Ingestion API (Fiber + Redis Token Bucket + Sarama AsyncProducer)
-                                      │
-                                      ▼  (topic: raw-logs, 3 partitions)
-                              Apache Kafka (KRaft mode, no Zookeeper)
-                                      │
-                                      ▼  (group: pulsestream-log-consumers)
-                            Python Consumer (Batching + Redis Idempotency)
-                              │             │                    │
-                 valid & new  ▼             ▼ anomaly detected   ▼ malformed (poison pill)
-                   TimescaleDB          Isolation Forest      Kafka DLQ Topic
-                   ("logs")             (60s Sliding Window)  ("dead-letter-logs")
-                                            │
-                          ┌─────────────────┼─────────────────┐
-                          ▼                 ▼                 ▼
-                   TimescaleDB         Kafka Topic      Redis Pub/Sub
-                   ("anomalies")   ("anomaly-alerts") ("pulsestream:anomaly-alerts")
+## System Architecture
+
+```mermaid
+flowchart LR
+    C["HTTP Clients / k6 (5,000 VUs)"] -->|"POST /ingest"| GO["Go Ingestion API (Fiber)"]
+    GO -->|"Atomic Lua Token Bucket (1,000 rps/service)"| R[("Redis")]
+    GO -->|"AsyncProducer (Snappy batches)"| K["Apache Kafka (KRaft, 3 partitions: raw-logs)"]
+    K -->|"Manual Offset Commit"| PY["Python Consumer (500-msg / 1s batches)"]
+    PY -->|"24h Idempotency Check & SETEX"| R
+    PY -->|"Malformed / Poison Pills"| DLQ["Kafka DLQ (dead-letter-logs)"]
+    PY -->|"Batch INSERT ON CONFLICT DO NOTHING"| TS[("TimescaleDB Hypertables: logs & anomalies")]
+    PY -->|"60s Sliding Window + Isolation Forest"| ML["Anomaly Engine"]
+    ML -->|"Alert Events"| KA["Kafka (anomaly-alerts)"]
+    ML -->|"Pub/Sub: pulsestream:anomaly-alerts"| R
+    R -->|"Live Anomaly Push"| WS["FastAPI WebSocket Bridge (:8000/ws)"]
+    TS -->|"Throughput & p95 Queries"| WS
+    WS -->|"WebSocket Stream"| UI["Next.js Dashboard (:3000)"]
 ```
 
 ## Monorepo Structure
 
 ```text
 pulsestream/
-├── docker-compose.yml               # Kafka (KRaft), TimescaleDB, Redis, Go API, Python consumer
+├── .github/workflows/ci.yml         # Automated Go, Python (pytest), and Next.js CI
+├── docker-compose.yml               # Full 7-service stack
 ├── .gitignore
 ├── README.md
 ├── db/
-│   └── init.sql                     # TimescaleDB extension, 'logs' & 'anomalies' hypertables
+│   └── init.sql                     # TimescaleDB hypertables: 'logs' & 'anomalies'
+├── load-tests/
+│   └── ingest_stress.js             # k6 stress test ramping to 5,000 concurrent VUs
 ├── scripts/
-│   └── load_test.py                 # Sends 100 logs/sec baseline + periodic anomaly spikes
+│   └── load_test.py                 # Python 100 logs/sec baseline + anomaly spike injector
+├── apps/
+│   └── dashboard/                   # Next.js (TypeScript + Tailwind CSS) live UI
 └── services/
     ├── ingestion-api/               # Go + Fiber + Redis rate limiter + Sarama AsyncProducer
-    │   ├── Dockerfile
-    │   ├── go.mod
-    │   ├── main.go
-    │   ├── handler.go
-    │   ├── producer.go
-    │   └── ratelimiter.go
-    └── log-consumer/                # Python consumer: batching, dedup, DLQ, Isolation Forest ML
-        ├── Dockerfile
-        ├── requirements.txt
-        ├── consumer.py
-        └── anomaly_detector.py
+    ├── log-consumer/                # Python consumer: batching, dedup, DLQ, Isolation Forest
+    └── ws-bridge/                   # FastAPI WebSocket bridge (Redis Pub/Sub + TimescaleDB)
 ```
 
-## Quickstart
+---
 
-1. **Start the full stack**:
+## One-Command Docker Setup
+
+1. **Start the entire platform**:
 
    ```bash
    docker compose up --build
    ```
 
-2. **Run the load test with automatic anomaly injection** (100 logs/sec baseline, 3× latency/error spikes every 15s):
+2. **Open the live dashboard**:
+   - Dashboard UI: `http://localhost:3000`
+   - WebSocket Bridge Health: `http://localhost:8000/health`
+   - Go Ingestion API Health: `http://localhost:8080/health`
+
+3. **Generate baseline traffic + anomaly spikes**:
 
    ```bash
    python scripts/load_test.py --rate 100 --duration 45
    ```
 
-3. **Watch real-time anomaly alerts on Redis Pub/Sub**:
+4. **Run unit tests locally**:
 
    ```bash
-   docker exec -it pulsestream-redis redis-cli SUBSCRIBE pulsestream:anomaly-alerts
-   ```
-
-4. **Query detected anomalies in TimescaleDB**:
-
-   ```bash
-   docker exec -it pulsestream-timescaledb psql -U pulsestream -d pulsestream \
-     -c "SELECT detected_at, service_name, round(anomaly_score::numeric, 4) AS score, latency_ms, round(error_rate::numeric, 3) AS err_rate, request_volume FROM anomalies ORDER BY detected_at DESC LIMIT 20;"
+   cd services/ingestion-api && go test -v -race ./...
+   cd services/log-consumer && pytest -v
    ```
 
 ---
 
-## Layer 1 Architecture Deep Dive
+## k6 Benchmark Results (`load-tests/ingest_stress.js`)
 
-### 1. How the Go Producer Handles Concurrency
+The k6 stress test ramps up from `0` to `5,000` concurrent virtual users (VUs) hitting `POST /ingest` across 5 simulated services (`1,000 req/s` per-service token bucket):
 
-- **Fiber Worker Goroutines:** Fiber (`fasthttp`) serves incoming `POST /ingest` requests across lightweight goroutines without blocking on Kafka I/O.
-- **Non-Blocking Channel Handoff (`producer.Enqueue`):** Validated logs are pushed to `sarama.AsyncProducer.Input()` via a non-blocking `select`. If the channel buffer is full, `default` returns `503 Service Unavailable` for backpressure.
-- **Batched Broker I/O:** Sarama's internal goroutines accumulate messages and flush Snappy-compressed batches every `100` messages or `10ms`.
-- **Background `Successes` & `Errors` Drain Goroutines:** Two dedicated goroutines (`trackSuccesses`, `trackErrors`) drain Sarama's output channels and update `atomic.Uint64` counters so the pipeline never stalls.
-- **Graceful Shutdown:** On `SIGINT`/`SIGTERM`, Fiber drains active HTTP connections (`ShutdownWithContext`), then `producer.Close()` calls `AsyncClose()` and waits (`sync.WaitGroup`) for all buffered messages to flush.
+```bash
+k6 run load-tests/ingest_stress.js
+```
 
-### 2. How Kafka Partitions and Offsets Work
+| Metric | Target / Threshold | Notes |
+| :--- | :--- | :--- |
+| **Peak Virtual Users** | `5,000 VUs` | Ramps `500 → 2,000 → 5,000` over 75s, holds 30s |
+| **HTTP `p95` Latency** | `< 250ms` | Go Fiber + non-blocking Sarama channel handoff |
+| **HTTP `202 Accepted`** | Tracked (`ingest_accepted_202`) | Validated & queued asynchronously to Kafka |
+| **HTTP `429 Rate Limited`** | Tracked (`ingest_rate_limited_429`) | Enforced by Redis Lua token bucket (`1,000 rps/service`) |
+| **HTTP `5xx` Failure Rate** | `< 5%` | `503` only if Sarama internal buffer saturates |
 
-- **KRaft Mode & 3 Partitions:** Kafka runs as a single `broker,controller` node (`KAFKA_NUM_PARTITIONS: 3`). `raw-logs` is created with partitions `0`, `1`, and `2`.
-- **Key-Based Partition Routing (`service_name`):** Setting `Key: sarama.StringEncoder(serviceName)` hashes `service_name` so all logs from a given service stay ordered in the same partition while different services spread across partitions.
-- **Offsets & Consumer Group:** Each partition assigns monotonically increasing 64-bit offsets (`0, 1, 2, ...`). `log-consumer` joins `pulsestream-log-consumers` with `enable.auto.commit=False` and commits offsets synchronously **only after** TimescaleDB batch inserts, anomaly persistence, and DLQ routing succeed.
-
----
-
-## Layer 2 System Design Deep Dive
-
-### 1. Why Batch Inserts Are Critical for Database Throughput
-
-Inserting one log per SQL `INSERT` statement pays the full fixed overhead of TCP round-trip, SQL parsing/planning, WAL `fsync`, and index/chunk updates on every single row. Buffering up to **500 messages** or **1 second** (`execute_values` inside a single transaction) amortizes those costs across 500 rows, keeps TimescaleDB's active time chunk hot in `shared_buffers`, and bounds max ingestion latency to 1 second.
-
-### 2. How Redis Prevents Duplicate Writes in an At-Least-Once Kafka Setup
-
-Manual post-commit (`enable.auto.commit=False`) provides **at-least-once** delivery. PulseStream prevents duplicates with a two-layer defense:
-1. **Redis Fast-Path (`24h` TTL):** `consumer.py` skips any `event_id` in `seen_in_batch` or `idempotency:<event_id>`. Keys are written via `SETEX` (`86400s`) **only after** the TimescaleDB commit succeeds so a crash mid-batch never suppresses uncommitted logs.
-2. **Database Safety Net:** `PRIMARY KEY (event_id, timestamp)` + `ON CONFLICT (event_id, timestamp) DO NOTHING` guarantees idempotency even if a crash occurs between DB commit and Redis `SETEX`.
-
-### 3. How a Dead Letter Queue (DLQ) Protects Against Poison-Pill Messages
-
-Corrupted or schema-invalid messages would trap a naive consumer in an infinite crash-and-redeliver loop. `parse_and_validate()` isolates malformed records, publishes the raw payload + failure metadata to `dead-letter-logs`, and commits the `raw-logs` offset so valid traffic continues uninterrupted.
-
-### 4. Per-Service Rate Limiting in Go (`ratelimiter.go`)
-
-`ingestion-api` enforces a per-`service_name` token bucket (`1,000 req/s` default) using an atomic **Redis Lua script** (`tokenBucketScript`) driven by `redis.call("TIME")`, returning `HTTP 429 Too Many Requests` when exceeded.
+> Run `k6 run load-tests/ingest_stress.js` against your Docker host and record your hardware-specific `http_req_duration` (`p95`/`p99`) and `http_reqs` throughput here.
 
 ---
 
-## Layer 3 ML Anomaly Detection System Design
+## System Design Trade-Offs
 
-### 1. Real-Time Pipeline (`anomaly_detector.py`)
-
-For each incoming batch, `SlidingWindowTracker` maintains a 60-second `collections.deque` per `service_name` and computes four features per event:
-- `latency_ms` (current request latency)
-- `avg_latency` (60-second rolling mean latency for that `service_name`)
-- `error_rate` (60-second rolling fraction of `ERROR`/`FATAL` logs)
-- `request_volume` (60-second rolling request count for that `service_name`)
-
-Once `ANOMALY_MIN_SAMPLES` (default `100`) vectors are collected, `AnomalyDetector` fits a `scikit-learn` `IsolationForest(n_estimators=100, contamination=0.02)` on the rolling history (retraining every 250 samples to adapt to shifting baselines). Any sample scored as `-1` is persisted to the `anomalies` TimescaleDB hypertable and broadcast simultaneously to Kafka (`anomaly-alerts`) and Redis Pub/Sub (`pulsestream:anomaly-alerts`).
-
-### 2. Why Isolation Forest Fits Unsupervised Log Telemetry Better Than Static Thresholds or LLMs
-
-| Approach | Latency & Cost | Adaptability & Multi-Dimensionality | Fit for Real-Time Log Telemetry |
-| :--- | :--- | :--- | :--- |
-| **Static Thresholds** (e.g., `latency > 500ms`) | Sub-millisecond, zero cost | **Poor:** Brittle; requires manual tuning per service; misses correlated anomalies (e.g., moderate latency + sudden 5× volume + error-rate jump). | High false-positive / false-negative rate as traffic patterns evolve. |
-| **LLMs** | **High:** 100ms–2,000ms+ per call, high token/GPU cost | Semantic understanding, but **unnecessary** for numeric telemetry and far too slow/expensive for 100–10,000+ logs/sec. | Breaks real-time SLAs and unit economics on high-throughput streams. |
-| **Isolation Forest** | **Sub-millisecond** batch scoring (`O(n log ψ)`), CPU-only | **Strong:** Unsupervised, requires no labeled incidents, naturally captures **joint multi-feature anomalies** (`latency × error_rate × volume`), and adapts via periodic retraining. | **Ideal:** Matches streaming throughput while detecting subtle multivariate degradation. |
-
-### 3. Trade-Offs: In-Memory Sliding Windows vs. Redis Sliding Windows
-
-- **In-Memory (`collections.deque` per `service_name`) — Used Here:**
-  - *Pros:* Zero network I/O on every log (`~100ns` per append/evict), no Redis serialization overhead, and trivial integration with NumPy/scikit-learn batch scoring. Because Kafka partitions are keyed by `service_name`, a single consumer instance owns all events for each assigned `service_name` anyway!
-  - *Cons:* Window state is local to the consumer process—if a consumer restarts or a Kafka partition rebalances to another consumer, the 60-second window starts cold and takes up to 60 seconds to warm back up; memory grows linearly with `services × RPS × 60s`.
-- **Redis (`ZSET` / `ZREMRANGEBYSCORE` per `service_name`):**
-  - *Pros:* Shared across all consumer replicas (survives consumer restarts and partition rebalances without losing the 60-second history).
-  - *Cons:* Adds network round-trips (or Lua/pipeline complexity) on every batch, increases Redis memory and CPU pressure at high RPS, and requires distributed locking or careful coordination if multiple consumers read/write the same service key.
-- **Summary:** With `service_name`-keyed Kafka partitioning, **in-memory windows** give maximum throughput and minimal latency for Layer 3; moving the window to Redis (or Flink/RocksDB state) only becomes necessary if strict zero-warm-up failover across consumer restarts is required.
+1. **Async Producer + `202 Accepted` vs. Synchronous Kafka Ack (`200 OK`):**
+   - Returning `202 Accepted` after pushing to Sarama's buffered `Input()` channel keeps HTTP p95 latency sub-millisecond and absorbs traffic spikes via batching (`100` msgs / `10ms`).
+   - *Trade-off:* A sudden process crash (SIGKILL) could drop messages still sitting in the Go process's in-memory channel before Sarama flushes; mitigated by graceful `AsyncClose()` on `SIGTERM`/`SIGINT`.
+2. **Atomic Redis Lua Token Bucket vs. In-Memory Rate Limiter:**
+   - A Redis Lua script using `redis.call("TIME")` enforces a globally consistent `1,000 req/s` per `service_name` across multiple Go API replicas.
+   - *Trade-off:* Adds ~0.3–1ms Redis RTT per request (mitigated by failing open on transient Redis blips).
+3. **500-Row / 1-Second Batch Inserts vs. Single-Row Inserts:**
+   - Batching via `execute_values` amortizes TCP RTT, SQL planning, and PostgreSQL WAL `fsync` overhead by up to 500× while keeping TimescaleDB's active time chunk hot in memory.
+4. **Redis Idempotency + `ON CONFLICT DO NOTHING` vs. Kafka Transactions:**
+   - Manual post-commit (`enable.auto.commit=False`) + Redis `SETEX` (`24h` TTL) written *after* DB commit + `PRIMARY KEY (event_id, timestamp)` gives practical idempotency without the throughput penalty of distributed 2PC transactions.
+5. **In-Memory 60s Sliding Windows vs. Redis Sliding Windows:**
+   - `service_name`-keyed Kafka partitioning routes all events for a service to one consumer instance, allowing nanosecond in-memory `deque` updates and zero-copy NumPy batch scoring with `IsolationForest`.
+   - *Trade-off:* Consumer restarts or partition rebalances reset the local 60s window until it warms up again.
+6. **FastAPI WebSocket Bridge vs. Direct Browser-to-Redis/DB Connections:**
+   - Decouples browser clients from database credentials and Redis Pub/Sub connections; a single Redis subscription fans out anomaly alerts to all connected dashboard clients.

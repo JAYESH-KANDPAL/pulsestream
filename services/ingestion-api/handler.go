@@ -1,12 +1,24 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
+
+// LogProducer defines the asynchronous Kafka producer interface used by IngestHandler.
+type LogProducer interface {
+	Enqueue(serviceName string, payload []byte) bool
+	Stats() (published uint64, failed uint64)
+}
+
+// ServiceLimiter defines the per-service rate limiter interface used by IngestHandler.
+type ServiceLimiter interface {
+	Allow(ctx context.Context, serviceName string) (bool, int64)
+}
 
 var validLevels = map[string]struct{}{
 	"DEBUG": {},
@@ -28,12 +40,12 @@ type LogEvent struct {
 
 // IngestHandler handles HTTP log ingestion and health checks.
 type IngestHandler struct {
-	producer *KafkaProducer
-	limiter  *RateLimiter
+	producer LogProducer
+	limiter  ServiceLimiter
 }
 
-// NewIngestHandler creates a new IngestHandler backed by KafkaProducer and RateLimiter.
-func NewIngestHandler(producer *KafkaProducer, limiter *RateLimiter) *IngestHandler {
+// NewIngestHandler creates a new IngestHandler backed by LogProducer and ServiceLimiter.
+func NewIngestHandler(producer LogProducer, limiter ServiceLimiter) *IngestHandler {
 	return &IngestHandler{
 		producer: producer,
 		limiter:  limiter,
