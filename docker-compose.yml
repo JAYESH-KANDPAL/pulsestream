@@ -88,6 +88,11 @@ services:
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: raw-logs
       DLQ_TOPIC: dead-letter-logs
+      ANOMALY_TOPIC: anomaly-alerts
+      ANOMALY_REDIS_CHANNEL: pulsestream:anomaly-alerts
+      ANOMALY_WINDOW_SEC: "60"
+      ANOMALY_MIN_SAMPLES: "100"
+      ANOMALY_CONTAMINATION: "0.02"
       KAFKA_GROUP_ID: pulsestream-log-consumers
       REDIS_ADDR: redis:6379
       DATABASE_URL: postgres://pulsestream:pulsestream@timescaledb:5432/pulsestream
