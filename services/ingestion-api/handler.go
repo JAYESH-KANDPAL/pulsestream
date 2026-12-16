@@ -29,11 +29,15 @@ type LogEvent struct {
 // IngestHandler handles HTTP log ingestion and health checks.
 type IngestHandler struct {
 	producer *KafkaProducer
+	limiter  *RateLimiter
 }
 
-// NewIngestHandler creates a new IngestHandler backed by the given KafkaProducer.
-func NewIngestHandler(producer *KafkaProducer) *IngestHandler {
-	return &IngestHandler{producer: producer}
+// NewIngestHandler creates a new IngestHandler backed by KafkaProducer and RateLimiter.
+func NewIngestHandler(producer *KafkaProducer, limiter *RateLimiter) *IngestHandler {
+	return &IngestHandler{
+		producer: producer,
+		limiter:  limiter,
+	}
 }
 
 // Health returns service readiness and producer counters.
@@ -58,6 +62,14 @@ func (h *IngestHandler) Ingest(c *fiber.Ctx) error {
 	if errMsg := validateLogEvent(&event); errMsg != "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": errMsg,
+		})
+	}
+
+	if allowed, _ := h.limiter.Allow(c.UserContext(), event.ServiceName); !allowed {
+		c.Set("Retry-After", "1")
+		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+			"error":        "rate limit exceeded",
+			"service_name": event.ServiceName,
 		})
 	}
 

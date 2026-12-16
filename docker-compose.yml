@@ -26,6 +26,40 @@ services:
       retries: 10
       start_period: 15s
 
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: pulsestream-timescaledb
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: pulsestream
+      POSTGRES_PASSWORD: pulsestream
+      POSTGRES_DB: pulsestream
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - timescaledb-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulsestream -d pulsestream"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: pulsestream-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   ingestion-api:
     build:
       context: ./services/ingestion-api
@@ -36,8 +70,13 @@ services:
       PORT: "8080"
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: raw-logs
+      REDIS_ADDR: redis:6379
+      RATE_LIMIT_RPS: "1000"
+      RATE_LIMIT_BURST: "1000"
     depends_on:
       kafka:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 
@@ -48,8 +87,21 @@ services:
     environment:
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: raw-logs
+      DLQ_TOPIC: dead-letter-logs
       KAFKA_GROUP_ID: pulsestream-log-consumers
+      REDIS_ADDR: redis:6379
+      DATABASE_URL: postgres://pulsestream:pulsestream@timescaledb:5432/pulsestream
+      BATCH_SIZE: "500"
+      FLUSH_INTERVAL_SEC: "1.0"
     depends_on:
       kafka:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  timescaledb-data:
+  redis-data:

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,13 +18,26 @@ func main() {
 	port := getEnv("PORT", "8080")
 	brokersEnv := getEnv("KAFKA_BROKERS", "localhost:9092")
 	topic := getEnv("KAFKA_TOPIC", "raw-logs")
+	redisAddr := getEnv("REDIS_ADDR", "localhost:6379")
+	rateRPS := getEnvFloat("RATE_LIMIT_RPS", 1000)
+	rateBurst := getEnvFloat("RATE_LIMIT_BURST", 1000)
 	brokers := strings.Split(brokersEnv, ",")
 
-	producer, err := connectWithRetry(brokers, topic, 10, 3*time.Second)
+	producer, err := connectKafkaWithRetry(brokers, topic, 10, 3*time.Second)
 	if err != nil {
 		log.Fatalf("failed to initialize Kafka producer: %v", err)
 	}
 	defer producer.Close()
+
+	limiter, err := connectRedisWithRetry(redisAddr, rateRPS, rateBurst, 10, 2*time.Second)
+	if err != nil {
+		log.Fatalf("failed to initialize Redis rate limiter: %v", err)
+	}
+	defer func() {
+		if err := limiter.Close(); err != nil {
+			log.Printf("redis close error: %v", err)
+		}
+	}()
 
 	app := fiber.New(fiber.Config{
 		AppName:      "PulseStream Ingestion API",
@@ -33,12 +47,15 @@ func main() {
 	})
 	app.Use(recover.New())
 
-	handler := NewIngestHandler(producer)
+	handler := NewIngestHandler(producer, limiter)
 	app.Get("/health", handler.Health)
 	app.Post("/ingest", handler.Ingest)
 
 	go func() {
-		log.Printf("PulseStream Ingestion API listening on :%s (brokers=%v, topic=%s)", port, brokers, topic)
+		log.Printf(
+			"PulseStream Ingestion API listening on :%s (brokers=%v, topic=%s, redis=%s, rate=%.0f rps)",
+			port, brokers, topic, redisAddr, rateRPS,
+		)
 		if err := app.Listen(":" + port); err != nil {
 			log.Printf("server stopped: %v", err)
 		}
@@ -58,7 +75,7 @@ func main() {
 	log.Println("draining Kafka async producer...")
 }
 
-func connectWithRetry(brokers []string, topic string, maxAttempts int, delay time.Duration) (*KafkaProducer, error) {
+func connectKafkaWithRetry(brokers []string, topic string, maxAttempts int, delay time.Duration) (*KafkaProducer, error) {
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		producer, err := NewKafkaProducer(brokers, topic)
@@ -72,9 +89,35 @@ func connectWithRetry(brokers []string, topic string, maxAttempts int, delay tim
 	return nil, lastErr
 }
 
+func connectRedisWithRetry(addr string, rps, burst float64, maxAttempts int, delay time.Duration) (*RateLimiter, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		limiter, err := NewRateLimiter(addr, rps, burst)
+		if err == nil {
+			return limiter, nil
+		}
+		lastErr = err
+		log.Printf("waiting for Redis (%d/%d): %v", attempt, maxAttempts, err)
+		time.Sleep(delay)
+	}
+	return nil, lastErr
+}
+
 func getEnv(key, fallback string) string {
 	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 		return val
 	}
 	return fallback
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || val <= 0 {
+		return fallback
+	}
+	return val
 }

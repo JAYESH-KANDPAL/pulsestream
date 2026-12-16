@@ -1,34 +1,41 @@
-# PulseStream — Layer 1: Core Ingestion & Streaming Pipe
+# PulseStream — Layer 1 & Layer 2: Distributed Log Ingestion Pipeline
 
-PulseStream is a distributed log ingestion pipeline. **Layer 1** implements the core ingestion and streaming backbone:
+PulseStream is a distributed log ingestion pipeline built with **Go (Fiber + Sarama)**, **Apache Kafka (KRaft)**, **Redis**, **Python (`confluent-kafka`)**, and **TimescaleDB (PostgreSQL)**.
 
-```
-HTTP Clients ──POST /ingest──▶ Go Ingestion API (Fiber + Sarama AsyncProducer)
+```text
+HTTP Clients ──POST /ingest──▶ Go Ingestion API (Fiber + Redis Token Bucket + Sarama AsyncProducer)
                                       │
                                       ▼  (topic: raw-logs, 3 partitions)
                               Apache Kafka (KRaft mode, no Zookeeper)
                                       │
                                       ▼  (group: pulsestream-log-consumers)
-                            Python Consumer (confluent-kafka) ──▶ stdout
+                            Python Consumer (Batching + Redis Idempotency)
+                                 │                              │
+                    valid & new  ▼                              ▼ malformed (poison pill)
+                      TimescaleDB Hypertable              Kafka DLQ Topic
+                            ("logs")                    ("dead-letter-logs")
 ```
 
 ## Monorepo Structure
 
 ```text
 pulsestream/
-├── docker-compose.yml               # Kafka (KRaft), Go API, and Python consumer
+├── docker-compose.yml               # Kafka (KRaft), TimescaleDB, Redis, Go API, Python consumer
 ├── .gitignore
 ├── README.md
+├── db/
+│   └── init.sql                     # TimescaleDB extension, 'logs' hypertable, indexes
 ├── scripts/
 │   └── load_test.py                 # Sends 100 sample logs/sec to POST /ingest
 └── services/
-    ├── ingestion-api/               # High-concurrency Go + Fiber + Sarama AsyncProducer
+    ├── ingestion-api/               # Go + Fiber + Redis rate limiter + Sarama AsyncProducer
     │   ├── Dockerfile
     │   ├── go.mod
     │   ├── main.go
     │   ├── handler.go
-    │   └── producer.go
-    └── log-consumer/                # Lightweight Python confluent-kafka consumer
+    │   ├── producer.go
+    │   └── ratelimiter.go
+    └── log-consumer/                # Python consumer: batch inserts, Redis dedup, Kafka DLQ
         ├── Dockerfile
         ├── requirements.txt
         └── consumer.py
@@ -36,7 +43,7 @@ pulsestream/
 
 ## Quickstart
 
-1. **Start the pipeline** (Kafka in KRaft mode, Go Ingestion API, Python Consumer):
+1. **Start the full Layer 2 stack**:
 
    ```bash
    docker compose up --build
@@ -57,66 +64,79 @@ pulsestream/
      }'
    ```
 
-   Expected response: `202 Accepted`
+   Expected response: `202 Accepted` (or `429 Too Many Requests` if `service_name` exceeds `1,000 req/s`).
 
-   ```json
-   {"event_id":"evt-001","status":"accepted"}
-   ```
-
-3. **Run the 100 logs/sec load test** (uses Python 3 standard library only):
+3. **Run the 100 logs/sec load test**:
 
    ```bash
    python scripts/load_test.py --rate 100 --duration 10
    ```
 
-4. **Check ingestion metrics**:
+4. **Query persisted logs in TimescaleDB**:
 
    ```bash
-   curl http://localhost:8080/health
+   docker exec -it pulsestream-timescaledb psql -U pulsestream -d pulsestream \
+     -c "SELECT time_bucket('1 minute', timestamp) AS bucket, service_name, count(*), avg(latency_ms) FROM logs GROUP BY bucket, service_name ORDER BY bucket DESC;"
    ```
 
 ---
 
-## Architecture Deep Dive
+## Layer 1 Architecture Deep Dive
 
 ### 1. How the Go Producer Handles Concurrency
 
-The Go ingestion service (`services/ingestion-api/`) decouples HTTP request handling from Kafka network I/O using a multi-stage concurrent pipeline:
+- **Fiber Worker Goroutines:** Fiber (`fasthttp`) serves incoming `POST /ingest` requests across lightweight goroutines without blocking on Kafka I/O.
+- **Non-Blocking Channel Handoff (`producer.Enqueue`):** Validated logs are pushed to `sarama.AsyncProducer.Input()` via a non-blocking `select`. If the channel buffer is full, `default` returns `503 Service Unavailable` for backpressure.
+- **Batched Broker I/O:** Sarama's internal goroutines accumulate messages and flush Snappy-compressed batches every `100` messages or `10ms`.
+- **Background `Successes` & `Errors` Drain Goroutines:** Two dedicated goroutines (`trackSuccesses`, `trackErrors`) drain Sarama's output channels and update `atomic.Uint64` counters so the pipeline never stalls.
+- **Graceful Shutdown:** On `SIGINT`/`SIGTERM`, Fiber drains active HTTP connections (`ShutdownWithContext`), then `producer.Close()` calls `AsyncClose()` and waits (`sync.WaitGroup`) for all buffered messages to flush.
 
-1. **Fiber Worker Goroutines (HTTP Layer):**
-   Fiber is built on `fasthttp`, which serves incoming `POST /ingest` connections across lightweight goroutines. Each request parses and validates the JSON log (`event_id`, `timestamp`, `service_name`, `level`, `latency_ms`, `payload`) without blocking on Kafka broker round-trips.
-2. **Non-Blocking Channel Handoff (`producer.Enqueue`):**
-   Validated logs are pushed into `sarama.AsyncProducer.Input()`, which is a buffered Go channel (`chan<- *sarama.ProducerMessage`), using a non-blocking `select`:
-   ```go
-   select {
-   case kp.producer.Input() <- msg:
-       return true
-   default:
-       return false // Triggers HTTP 503 backpressure if buffer is saturated
-   }
-   ```
-   Because the handler returns `202 Accepted` as soon as the message enters the channel, HTTP latency stays sub-millisecond even under high concurrency.
-3. **Sarama Internal Batching & Broker Goroutines:**
-   Behind `Input()`, Sarama runs dedicated background goroutines per topic/partition and per broker. Messages are accumulated in memory and flushed in compressed batches (`Snappy`) whenever either `Flush.Messages = 100` or `Flush.Frequency = 10ms` is reached, minimizing TCP round-trips.
-4. **Dedicated `Successes` & `Errors` Drain Goroutines:**
-   Because `Return.Successes` and `Return.Errors` are enabled, Sarama writes delivery outcomes to two output channels. `NewKafkaProducer` spawns two background goroutines (`trackSuccesses` and `trackErrors`) to continuously drain these channels and update atomic counters (`atomic.Uint64`). If these channels were not drained, Sarama's internal pipeline would block.
-5. **Graceful Shutdown:**
-   On `SIGINT`/`SIGTERM`, Fiber stops accepting new HTTP requests (`ShutdownWithContext`), then `producer.Close()` calls `AsyncClose()` and waits (`sync.WaitGroup`) until all in-flight buffered messages are flushed to Kafka and the tracking goroutines exit.
+### 2. How Kafka Partitions and Offsets Work
+
+- **KRaft Mode & 3 Partitions:** Kafka runs as a single `broker,controller` node (`KAFKA_NUM_PARTITIONS: 3`). `raw-logs` is created with partitions `0`, `1`, and `2`.
+- **Key-Based Partition Routing (`service_name`):** Setting `Key: sarama.StringEncoder(serviceName)` hashes `service_name` so all logs from a given service stay ordered in the same partition while different services spread across partitions.
+- **Offsets & Consumer Group:** Each partition assigns monotonically increasing 64-bit offsets (`0, 1, 2, ...`). `log-consumer` joins `pulsestream-log-consumers` with `enable.auto.commit=False` and commits offsets synchronously **only after** TimescaleDB batch inserts and DLQ routing succeed.
 
 ---
 
-### 2. How Kafka Partitions and Offsets Work in This Exact Setup
+## Layer 2 System Design Deep Dive
 
-1. **KRaft Mode & Partition Count (`KAFKA_NUM_PARTITIONS: 3`):**
-   Kafka runs as a single combined `broker,controller` node using KRaft metadata consensus (no Zookeeper). When the Go producer sends the first message to `raw-logs`, Kafka auto-creates the topic with **3 partitions** (`0`, `1`, `2`) and replication factor `1`.
-2. **Key-Based Partition Routing (`service_name`):**
-   In `producer.go`, every message sets `Key: sarama.StringEncoder(serviceName)`. Sarama's default hash partitioner hashes `service_name` so that:
-   - All logs from the same service (e.g., `auth-service`) consistently land on the **same partition**, preserving strict chronological/append order per service.
-   - Logs from different services (`auth-service`, `payment-gateway`, `order-processor`, etc.) are distributed across partitions `0`, `1`, and `2` for parallel throughput.
-3. **Offsets (Per-Partition Sequence Numbers):**
-   Each partition is an immutable, append-only log where every record receives a monotonically increasing 64-bit integer **offset** (`0, 1, 2, ...`). Offsets are only meaningful within a specific `(topic, partition)` pair—partition `0` offset `5` is completely independent of partition `1` offset `5`.
-4. **Consumer Group & Offset Commits (`pulsestream-log-consumers`):**
-   - With **1** `log-consumer` instance running, Kafka's group coordinator assigns **all 3 partitions** (`0, 1, 2`) to that single consumer.
-   - If you scale up (`docker compose up --scale log-consumer=3`), Kafka rebalances so each consumer instance owns 1 partition exclusively, enabling parallel consumption without duplicate processing.
-   - As `consumer.py` polls messages, `confluent-kafka` periodically commits the highest processed offset per partition (`enable.auto.commit=True`, every `5000ms`) to Kafka's internal `__consumer_offsets` topic.
-   - If the consumer restarts, it resumes from the last committed offset for each partition (or from `earliest` if no offset has been committed yet, per `auto.offset.reset=earliest`).
+### 1. Why Batch Inserts Are Critical for Database Throughput
+
+Inserting one log per SQL `INSERT` statement does not scale past a few hundred to a few thousand rows per second because every single row pays the full fixed overhead of:
+1. **Network RTT:** A round-trip over TCP between Python and PostgreSQL/TimescaleDB.
+2. **SQL Parsing & Planning:** PostgreSQL parsing the query, checking permissions, and planning the insert.
+3. **WAL (`fsync`) & Transaction Overhead:** Writing and flushing a transaction commit to the Write-Ahead Log (WAL) on disk, plus updating B-tree indexes and hypertable chunk metadata per row.
+
+By buffering up to **500 messages** or **1 second** (`BATCH_SIZE=500`, `FLUSH_INTERVAL_SEC=1.0`) and flushing with `psycopg2.extras.execute_values` inside a **single transaction**:
+- **500× fewer network round-trips and WAL commits:** One `fsync` and one index/chunk lookup amortizes across 500 rows.
+- **TimescaleDB Chunk Locality:** Time-series logs arrive roughly in chronological order, so a batch of 500 rows typically targets the same active TimescaleDB time chunk in memory, keeping index updates hot in `shared_buffers`.
+- **Bounded Latency:** The 1-second flush timer guarantees that during low-traffic periods, logs still appear in TimescaleDB within 1 second rather than sitting indefinitely in memory.
+
+### 2. How Redis Prevents Duplicate Writes in an At-Least-Once Kafka Setup
+
+Kafka with manual post-commit (`enable.auto.commit=False`) provides **at-least-once** delivery:
+- If `consumer.py` crashes *after* inserting a batch into TimescaleDB but *before* calling `consumer.commit()`, Kafka redelivers those same messages when the consumer restarts or rebalances.
+- Producers can also retry on network timeouts and emit duplicate `event_id`s.
+
+PulseStream prevents duplicate writes with a two-layer defense:
+1. **Fast-Path Deduplication in Redis (24-hour TTL):**
+   - Before adding a message to the DB batch, `consumer.py` checks `seen_in_batch` (intra-batch dedup) and `redis_client.exists(f"idempotency:{event_id}")`.
+   - Only **after** the TimescaleDB transaction commits does `consumer.py` pipeline `SETEX idempotency:<event_id> 86400 1` to Redis. Marking Redis *after* DB commit (rather than before) ensures a crash mid-batch never permanently suppresses an uncommitted message.
+   - The 24-hour (`86400s`) TTL bounds Redis memory usage while covering typical Kafka retry and consumer rebalance windows.
+2. **Database Safety Net (`ON CONFLICT DO NOTHING`):**
+   - The `logs` hypertable has `PRIMARY KEY (event_id, timestamp)` and uses `INSERT ... ON CONFLICT (event_id, timestamp) DO NOTHING`, guaranteeing idempotency even in the narrow window where a crash occurs between DB commit and Redis `SETEX`.
+
+### 3. How a Dead Letter Queue (DLQ) Protects the Pipeline from Poison-Pill Messages
+
+A **poison-pill message** is a record in Kafka that can never be processed successfully—for example, truncated/corrupted bytes, invalid JSON, a missing `event_id`, or an unparseable `timestamp`.
+
+- **Without a DLQ:** If the consumer raises an unhandled exception on a poison pill, it crashes before committing the offset. Kafka redelivers the exact same message on restart, trapping the consumer in an infinite crash-loop and halting all subsequent valid logs in that partition.
+- **With `dead-letter-logs`:** In `consumer.py`, `parse_and_validate()` isolates malformed records instead of raising:
+  1. The raw payload, Kafka coordinates (`original_topic`, `partition`, `offset`, `key`), failure reason, and `failed_at` timestamp are wrapped in a JSON envelope and produced to `dead-letter-logs`.
+  2. The DLQ producer flushes and the consumer commits the offset on `raw-logs`, allowing the consumer to immediately move past the bad record.
+  3. Operators can inspect, fix, and replay events from `dead-letter-logs` without any downtime on the main ingestion pipe.
+
+### 4. Per-Service Rate Limiting in Go (`ratelimiter.go`)
+
+`ingestion-api` enforces a per-`service_name` token bucket (`1,000 req/s` default) using an atomic **Redis Lua script** (`tokenBucketScript`) driven by `redis.call("TIME")`. Using Redis `TIME` inside a single Lua script eliminates race conditions across concurrent Go goroutines and multiple API replicas, returning `HTTP 429 Too Many Requests` with `Retry-After: 1` when a noisy service exhausts its bucket.
