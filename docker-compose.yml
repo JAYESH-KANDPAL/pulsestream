@@ -127,8 +127,6 @@ services:
   dashboard:
     build:
       context: ./apps/dashboard
-      args:
-        NEXT_PUBLIC_WS_URL: ws://localhost:8000/ws
     container_name: pulsestream-dashboard
     ports:
       - "3000:3000"

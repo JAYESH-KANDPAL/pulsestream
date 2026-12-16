@@ -18,27 +18,30 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
-      - name: Tidy and Run Tests
+      - name: Tidy, Vet & Test
         run: |
           go mod tidy
+          go vet ./...
           go test -v -race ./...
 
   python-test:
-    name: Python Consumer & ML Tests
+    name: Python Consumer & WS Bridge Checks
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: services/log-consumer
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Dependencies
+      - name: Test log-consumer
+        working-directory: services/log-consumer
         run: |
           pip install -r requirements.txt pytest
-      - name: Run Pytest
-        run: pytest -v
+          pytest -v
+      - name: Check ws-bridge imports
+        working-directory: services/ws-bridge
+        run: |
+          pip install -r requirements.txt
+          python -m py_compile main.py
 
   dashboard-build:
     name: Next.js Dashboard Typecheck & Build
@@ -55,3 +58,14 @@ jobs:
         run: |
           npm install
           npm run build
+
+  docker-build:
+    name: Docker Compose Config & Image Build
+    runs-on: ubuntu-latest
+    needs: [go-test, python-test, dashboard-build]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose & Build Images
+        run: |
+          docker compose config -q
+          docker compose build

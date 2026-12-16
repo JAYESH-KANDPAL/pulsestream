@@ -34,7 +34,16 @@ interface MetricsPayload {
   recent_anomalies: AnomalyRecord[];
 }
 
-const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws";
+const ENV_WS_URL = process.env.NEXT_PUBLIC_WS_URL;
+
+function resolveWsUrl(): string {
+  if (ENV_WS_URL) return ENV_WS_URL;
+  if (typeof window !== "undefined") {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.hostname}:8000/ws`;
+  }
+  return "ws://localhost:8000/ws";
+}
 
 export default function DashboardPage() {
   const [connected, setConnected] = useState(false);
@@ -53,7 +62,7 @@ export default function DashboardPage() {
 
     const connect = () => {
       if (!active) return;
-      ws = new WebSocket(WS_URL);
+      ws = new WebSocket(resolveWsUrl());
 
       ws.onopen = () => {
         if (active) setConnected(true);

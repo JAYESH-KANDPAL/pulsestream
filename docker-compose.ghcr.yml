@@ -1,0 +1,138 @@
+# Run PulseStream using pre-built multi-arch (amd64/arm64) images from GitHub Container Registry.
+# Usage: docker compose -f docker-compose.ghcr.yml up -d
+
+services:
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: pulsestream-kafka
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: pulsestream-timescaledb
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: pulsestream
+      POSTGRES_PASSWORD: pulsestream
+      POSTGRES_DB: pulsestream
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - timescaledb-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulsestream -d pulsestream"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: pulsestream-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  ingestion-api:
+    image: ghcr.io/jayesh-kandpal/pulsestream-ingestion-api:latest
+    container_name: pulsestream-ingestion-api
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: raw-logs
+      REDIS_ADDR: redis:6379
+      RATE_LIMIT_RPS: "1000"
+      RATE_LIMIT_BURST: "1000"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  log-consumer:
+    image: ghcr.io/jayesh-kandpal/pulsestream-log-consumer:latest
+    container_name: pulsestream-log-consumer
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: raw-logs
+      DLQ_TOPIC: dead-letter-logs
+      ANOMALY_TOPIC: anomaly-alerts
+      ANOMALY_REDIS_CHANNEL: pulsestream:anomaly-alerts
+      ANOMALY_WINDOW_SEC: "60"
+      ANOMALY_MIN_SAMPLES: "100"
+      ANOMALY_CONTAMINATION: "0.02"
+      KAFKA_GROUP_ID: pulsestream-log-consumers
+      REDIS_ADDR: redis:6379
+      DATABASE_URL: postgres://pulsestream:pulsestream@timescaledb:5432/pulsestream
+      BATCH_SIZE: "500"
+      FLUSH_INTERVAL_SEC: "1.0"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ws-bridge:
+    image: ghcr.io/jayesh-kandpal/pulsestream-ws-bridge:latest
+    container_name: pulsestream-ws-bridge
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_ADDR: redis:6379
+      ANOMALY_REDIS_CHANNEL: pulsestream:anomaly-alerts
+      DATABASE_URL: postgres://pulsestream:pulsestream@timescaledb:5432/pulsestream
+    depends_on:
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  dashboard:
+    image: ghcr.io/jayesh-kandpal/pulsestream-dashboard:latest
+    container_name: pulsestream-dashboard
+    ports:
+      - "3000:3000"
+    depends_on:
+      - ws-bridge
+    restart: unless-stopped
+
+volumes:
+  timescaledb-data:
+  redis-data:
