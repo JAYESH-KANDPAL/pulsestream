@@ -2,7 +2,12 @@
 
 [![CI](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml)
 [![CD](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-22d3ee.svg)](https://jayesh-kandpal.github.io/pulsestream/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**Live Interactive Dashboard:** **https://jayesh-kandpal.github.io/pulsestream/** *(Runs the Next.js telemetry UI in zero-setup interactive demo mode with live anomaly spike simulation; connects automatically to the real FastAPI WebSocket + Kafka + TimescaleDB backend when run via Docker.)*
+
+![PulseStream Dashboard Preview](docs/dashboard-preview.svg)
 
 **PulseStream** is a portable, fault-tolerant distributed log ingestion, time-series storage, and real-time ML anomaly detection platform. Clone and run it on **any machine** (Windows, macOS Intel/Apple Silicon, Linux, or cloud VM) with a single command.
 
@@ -98,13 +103,15 @@ flowchart LR
 pulsestream/
 ├── .github/workflows/
 │   ├── ci.yml                       # Go tests, Python pytest, Next.js build, Docker Compose build
-│   └── cd.yml                       # Multi-arch (amd64/arm64) GHCR image publish pipeline
+│   ├── cd.yml                       # Multi-arch (amd64/arm64) GHCR image publish pipeline
+│   └── pages.yml                    # Live interactive dashboard deployment to GitHub Pages
 ├── .env.example                     # Optional environment variable overrides
 ├── Makefile                         # Convenience targets (up, down, test, load-test)
 ├── docker-compose.yml               # Local build & run stack (7 services)
 ├── docker-compose.ghcr.yml          # Pre-built GHCR image stack
 ├── LICENSE                          # MIT License
 ├── README.md
+├── docs/dashboard-preview.svg       # UI preview with live anomaly toast
 ├── db/init.sql                      # TimescaleDB extension, 'logs' & 'anomalies' hypertables
 ├── load-tests/ingest_stress.js      # k6 stress test ramping to 5,000 concurrent VUs
 ├── scripts/load_test.py             # Zero-dependency Python load + anomaly spike generator
@@ -143,6 +150,7 @@ pulsestream/
   - `docker-build`: `docker compose config -q && docker compose build`
 - **CD ([.github/workflows/cd.yml](.github/workflows/cd.yml)):** Runs on push to `main` and version tags (`v*.*.*`):
   - Builds and pushes multi-architecture (`linux/amd64`, `linux/arm64`) images to GitHub Container Registry (`ghcr.io`) using `GITHUB_TOKEN` (no extra secrets required if you fork this repo).
+- **Live Demo ([.github/workflows/pages.yml](.github/workflows/pages.yml)):** Exports the Next.js dashboard and deploys it to GitHub Pages on every push to `main`.
 
 ---
 
@@ -172,6 +180,16 @@ cd apps/dashboard && npm install && npm run build
 # k6 stress test (ramps to 5,000 concurrent VUs)
 k6 run load-tests/ingest_stress.js
 ```
+
+### k6 Benchmark Targets (`load-tests/ingest_stress.js`)
+
+| Metric | Target / Threshold | Purpose | Measured (Local Run) |
+| :--- | :--- | :--- | :--- |
+| **Peak Virtual Users** | `5,000 VUs` (`500 → 2,000 → 5,000`) | Benchmarks Go Fiber + Sarama concurrency | *Run `k6` on target host* |
+| **`http_req_duration`** | `p(95) < 250ms` | Validates sub-250ms edge tail latency | *Pending local run* |
+| **`ingest_accepted_202`** | Custom Counter | Tracks logs accepted into Kafka (`raw-logs`) | *Pending local run* |
+| **`ingest_rate_limited_429`** | Custom Counter | Verifies Redis Lua token bucket (`1,000 rps/service`) | *Pending local run* |
+| **`http_req_failed`** | `< 5%` | Ensures bounded backpressure (`503`) under saturation | *Pending local run* |
 
 ---
 

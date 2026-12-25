@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { TelemetryChart } from "@/components/TelemetryChart";
 
 interface SeriesPoint {
@@ -35,6 +35,7 @@ interface MetricsPayload {
 }
 
 const ENV_WS_URL = process.env.NEXT_PUBLIC_WS_URL;
+const FORCE_DEMO = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 function resolveWsUrl(): string {
   if (ENV_WS_URL) return ENV_WS_URL;
@@ -45,27 +46,84 @@ function resolveWsUrl(): string {
   return "ws://localhost:8000/ws";
 }
 
+function makeSimulatedPoint(spike: boolean): SeriesPoint {
+  const throughput = spike
+    ? 260 + Math.random() * 80
+    : 92 + Math.random() * 20;
+  const p95 = spike
+    ? 1100 + Math.random() * 1400
+    : 28 + Math.random() * 24;
+  return {
+    time: new Date().toISOString(),
+    throughput_rps: Number(throughput.toFixed(1)),
+    p95_latency_ms: Number(p95.toFixed(1)),
+  };
+}
+
 export default function DashboardPage() {
+  const [mode, setMode] = useState<"live" | "demo">(FORCE_DEMO ? "demo" : "live");
   const [connected, setConnected] = useState(false);
-  const [throughput, setThroughput] = useState(0);
-  const [p95Latency, setP95Latency] = useState(0);
-  const [avgLatency, setAvgLatency] = useState(0);
-  const [errors60s, setErrors60s] = useState(0);
+  const [throughput, setThroughput] = useState(102.4);
+  const [p95Latency, setP95Latency] = useState(41.2);
+  const [avgLatency, setAvgLatency] = useState(21.8);
+  const [errors60s, setErrors60s] = useState(4);
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [anomalies, setAnomalies] = useState<AnomalyRecord[]>([]);
   const [toasts, setToasts] = useState<ToastAlert[]>([]);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const demoTickRef = useRef(0);
 
+  const pushAnomalyToast = useCallback((alert: AnomalyRecord) => {
+    const toastId = `${alert.event_id}-${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [{ ...alert, toastId }, ...prev].slice(0, 4));
+    setAnomalies((prev) => [alert, ...prev].slice(0, 15));
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.toastId !== toastId));
+    }, 8000);
+  }, []);
+
+  const triggerDemoAnomaly = useCallback(() => {
+    const alert: AnomalyRecord = {
+      event_id: `sim-${Math.random().toString(36).slice(2, 8)}`,
+      detected_at: new Date().toISOString(),
+      service_name: "payment-gateway",
+      anomaly_score: Number((-0.12 - Math.random() * 0.14).toFixed(4)),
+      latency_ms: Number((1250 + Math.random() * 1600).toFixed(1)),
+      error_rate: Number((0.45 + Math.random() * 0.35).toFixed(3)),
+      request_volume: Math.floor(260 + Math.random() * 90),
+    };
+    const spikePoint = makeSimulatedPoint(true);
+    setThroughput(spikePoint.throughput_rps);
+    setP95Latency(spikePoint.p95_latency_ms);
+    setAvgLatency(Number((spikePoint.p95_latency_ms * 0.62).toFixed(1)));
+    setErrors60s((prev) => prev + Math.floor(15 + Math.random() * 25));
+    setSeries((prev) => [...prev.slice(-23), spikePoint]);
+    pushAnomalyToast(alert);
+  }, [pushAnomalyToast]);
+
+  // WebSocket connection (automatically falls back to Demo Mode if backend is unreachable)
   useEffect(() => {
+    if (FORCE_DEMO) {
+      setMode("demo");
+      return;
+    }
+
     let ws: WebSocket | null = null;
     let active = true;
 
     const connect = () => {
       if (!active) return;
-      ws = new WebSocket(resolveWsUrl());
+      try {
+        ws = new WebSocket(resolveWsUrl());
+      } catch {
+        setMode("demo");
+        return;
+      }
 
       ws.onopen = () => {
-        if (active) setConnected(true);
+        if (!active) return;
+        setConnected(true);
+        setMode("live");
       };
 
       ws.onmessage = (event) => {
@@ -80,13 +138,7 @@ export default function DashboardPage() {
             setSeries(m.series || []);
             setAnomalies(m.recent_anomalies || []);
           } else if (msg.type === "anomaly_alert" && msg.data) {
-            const alert = msg.data as AnomalyRecord;
-            const toastId = `${alert.event_id}-${Date.now()}`;
-            setToasts((prev) => [{ ...alert, toastId }, ...prev].slice(0, 4));
-            setAnomalies((prev) => [alert, ...prev].slice(0, 15));
-            setTimeout(() => {
-              setToasts((prev) => prev.filter((t) => t.toastId !== toastId));
-            }, 8000);
+            pushAnomalyToast(msg.data as AnomalyRecord);
           }
         } catch {
           // Ignore malformed frames
@@ -96,7 +148,8 @@ export default function DashboardPage() {
       ws.onclose = () => {
         if (!active) return;
         setConnected(false);
-        reconnectTimer.current = setTimeout(connect, 2000);
+        setMode("demo");
+        reconnectTimer.current = setTimeout(connect, 5000);
       };
 
       ws.onerror = () => {
@@ -110,7 +163,34 @@ export default function DashboardPage() {
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       ws?.close();
     };
-  }, []);
+  }, [pushAnomalyToast]);
+
+  // Client-side telemetry simulator when in Demo Mode
+  useEffect(() => {
+    if (mode !== "demo") return;
+
+    const initial: SeriesPoint[] = Array.from({ length: 16 }, () =>
+      makeSimulatedPoint(false)
+    );
+    setSeries(initial);
+
+    const interval = setInterval(() => {
+      demoTickRef.current += 1;
+      const isSpike = demoTickRef.current % 8 === 0;
+      if (isSpike) {
+        triggerDemoAnomaly();
+      } else {
+        const pt = makeSimulatedPoint(false);
+        setThroughput(pt.throughput_rps);
+        setP95Latency(pt.p95_latency_ms);
+        setAvgLatency(Number((pt.p95_latency_ms * 0.55).toFixed(1)));
+        setErrors60s(Math.floor(2 + Math.random() * 6));
+        setSeries((prev) => [...prev.slice(-23), pt]);
+      }
+    }, 1500);
+
+    return () => clearInterval(interval);
+  }, [mode, triggerDemoAnomaly]);
 
   const throughputData = series.map((s) => ({
     label: s.time,
@@ -167,15 +247,27 @@ export default function DashboardPage() {
             Distributed Log Ingestion, Rate Limiting &amp; Isolation Forest Anomaly Engine
           </p>
         </div>
-        <div className="flex items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-3.5 py-1.5 text-xs font-medium">
-          <span
-            className={`h-2.5 w-2.5 rounded-full ${
-              connected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
-            }`}
-          />
-          <span className={connected ? "text-emerald-300" : "text-amber-300"}>
-            {connected ? "WebSocket Live" : "Reconnecting..."}
-          </span>
+        <div className="flex items-center gap-3">
+          {mode === "demo" && (
+            <button
+              onClick={triggerDemoAnomaly}
+              className="rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+            >
+              Inject Anomaly Spike
+            </button>
+          )}
+          <div className="flex items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-3.5 py-1.5 text-xs font-medium">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                connected
+                  ? "bg-emerald-400 animate-pulse"
+                  : "bg-cyan-400 animate-pulse"
+              }`}
+            />
+            <span className={connected ? "text-emerald-300" : "text-cyan-300"}>
+              {connected ? "WebSocket Live" : "Interactive Demo Mode"}
+            </span>
+          </div>
         </div>
       </header>
 

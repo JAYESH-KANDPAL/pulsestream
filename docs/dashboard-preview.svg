@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+  <rect width="960" height="540" rx="14" fill="#090d16"/>
+  <!-- Header -->
+  <text x="36" y="48" fill="#f8fafc" font-size="22" font-weight="700">PulseStream Telemetry</text>
+  <text x="36" y="70" fill="#94a3b8" font-size="13">Distributed Log Ingestion, Rate Limiting &amp; Isolation Forest Anomaly Engine</text>
+  <rect x="770" y="32" width="154" height="28" rx="14" fill="#0f172a" stroke="#1e293b"/>
+  <circle cx="788" cy="46" r="4.5" fill="#34d399"/>
+  <text x="800" y="50" fill="#6ee7b7" font-size="12" font-weight="600">WebSocket Live</text>
+
+  <!-- Toast Popup -->
+  <rect x="652" y="18" width="286" height="84" rx="10" fill="#4c0519" stroke="#f43f5e" stroke-opacity="0.7"/>
+  <text x="668" y="38" fill="#fda4af" font-size="10" font-weight="700" letter-spacing="0.8">ML ANOMALY DETECTED</text>
+  <text x="668" y="58" fill="#ffffff" font-size="14" font-weight="700">payment-gateway</text>
+  <text x="668" y="82" fill="#ffe4e6" font-size="11" font-family="ui-monospace, monospace">Lat: 2410ms   Err: 72.0%   Score: -0.184</text>
+
+  <!-- KPI Cards -->
+  <rect x="36" y="110" width="210" height="86" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="52" y="134" fill="#94a3b8" font-size="10" letter-spacing="0.8">INGESTION THROUGHPUT</text>
+  <text x="52" y="172" fill="#22d3ee" font-size="26" font-weight="700" font-family="ui-monospace, monospace">298.4 <tspan fill="#94a3b8" font-size="12">logs/s</tspan></text>
+
+  <rect x="262" y="110" width="210" height="86" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="278" y="134" fill="#94a3b8" font-size="10" letter-spacing="0.8">P95 LATENCY (60S)</text>
+  <text x="278" y="172" fill="#a78bfa" font-size="26" font-weight="700" font-family="ui-monospace, monospace">1840.0 <tspan fill="#94a3b8" font-size="12">ms</tspan></text>
+
+  <rect x="488" y="110" width="210" height="86" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="504" y="134" fill="#94a3b8" font-size="10" letter-spacing="0.8">AVG LATENCY (60S)</text>
+  <text x="504" y="172" fill="#34d399" font-size="26" font-weight="700" font-family="ui-monospace, monospace">412.5 <tspan fill="#94a3b8" font-size="12">ms</tspan></text>
+
+  <rect x="714" y="110" width="210" height="86" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="730" y="134" fill="#94a3b8" font-size="10" letter-spacing="0.8">ERROR LOGS (60S)</text>
+  <text x="730" y="172" fill="#fb7185" font-size="26" font-weight="700" font-family="ui-monospace, monospace">48</text>
+
+  <!-- Charts -->
+  <rect x="36" y="216" width="436" height="170" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="54" y="242" fill="#cbd5e1" font-size="13" font-weight="600">Ingestion Throughput (5s buckets)</text>
+  <text x="382" y="242" fill="#f8fafc" font-size="14" font-weight="700" font-family="ui-monospace, monospace">298.4 logs/s</text>
+  <polyline fill="none" stroke="#22d3ee" stroke-width="2.5" points="56,356 96,352 136,355 176,349 216,354 256,350 296,353 336,348 376,286 416,272 452,278"/>
+
+  <rect x="488" y="216" width="436" height="170" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="506" y="242" fill="#cbd5e1" font-size="13" font-weight="600">p95 Latency (5s buckets)</text>
+  <text x="832" y="242" fill="#f8fafc" font-size="14" font-weight="700" font-family="ui-monospace, monospace">1840.0 ms</text>
+  <polyline fill="none" stroke="#a78bfa" stroke-width="2.5" points="508,358 548,356 588,357 628,355 668,356 708,354 748,356 788,353 828,274 868,268 904,272"/>
+
+  <!-- Table -->
+  <rect x="36" y="404" width="888" height="114" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="54" y="430" fill="#cbd5e1" font-size="12" font-weight="700" letter-spacing="0.6">RECENT ML ANOMALIES (TIMESCALEDB)</text>
+  <text x="54" y="454" fill="#64748b" font-size="10">DETECTED AT        SERVICE              LATENCY      ERROR RATE    60S VOLUME    IF SCORE</text>
+  <text x="54" y="478" fill="#fda4af" font-size="11" font-family="ui-monospace, monospace">12:04:18           payment-gateway      2410.0 ms    72.0%         312           -0.1842</text>
+  <text x="54" y="500" fill="#fda4af" font-size="11" font-family="ui-monospace, monospace">12:04:16           payment-gateway      1945.5 ms    64.5%         298           -0.1510</text>
+</svg>
