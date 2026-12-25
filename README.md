@@ -2,14 +2,9 @@
 
 [![CI](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml)
 [![CD](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-22d3ee.svg)](https://jayesh-kandpal.github.io/pulsestream/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Live Interactive Dashboard:** **https://jayesh-kandpal.github.io/pulsestream/** *(Runs the Next.js telemetry UI in zero-setup interactive demo mode with live anomaly spike simulation; connects automatically to the real FastAPI WebSocket + Kafka + TimescaleDB backend when run via Docker.)*
-
-![PulseStream Dashboard Preview](docs/dashboard-preview.svg)
-
-**PulseStream** is a portable, fault-tolerant distributed log ingestion, time-series storage, and real-time ML anomaly detection platform. Clone and run it on **any machine** (Windows, macOS Intel/Apple Silicon, Linux, or cloud VM) with a single command.
+**PulseStream** is a portable, fault-tolerant distributed log ingestion, time-series storage, and real-time ML anomaly detection platform. Clone and run it on **any machine** (Windows, macOS Intel/Apple Silicon, Linux, or cloud VM) with a single command. All metrics, charts, and anomaly alerts on the dashboard are streamed live from TimescaleDB and Redis Pub/Sub—never simulated or hardcoded.
 
 ---
 
@@ -33,6 +28,18 @@ git clone https://github.com/JAYESH-KANDPAL/pulsestream.git
 cd pulsestream
 docker compose -f docker-compose.ghcr.yml up -d
 ```
+
+### Option C: Deploy the Real Full Stack to a Cloud VM (Live Public URL)
+
+Because PulseStream runs Apache Kafka, TimescaleDB, Redis, Go, Python ML, FastAPI, and Next.js, hosting the **real** application with live data requires a container host (e.g., an Ubuntu VM on AWS EC2, DigitalOcean, Hetzner, or Oracle Cloud with Docker installed):
+
+```bash
+git clone https://github.com/JAYESH-KANDPAL/pulsestream.git
+cd pulsestream
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+Expose ports `3000` (Dashboard), `8000` (WebSocket Bridge), and `8080` (Ingestion API) behind a reverse proxy (Caddy/Nginx with TLS) and your dashboard at `https://your-domain.com` will stream real telemetry from TimescaleDB and Redis.
 
 Once the containers are healthy, open:
 - **Live Dashboard:** `http://localhost:3000` (auto-detects `window.location.hostname`, so it also works on remote VMs/LAN)
@@ -103,15 +110,13 @@ flowchart LR
 pulsestream/
 ├── .github/workflows/
 │   ├── ci.yml                       # Go tests, Python pytest, Next.js build, Docker Compose build
-│   ├── cd.yml                       # Multi-arch (amd64/arm64) GHCR image publish pipeline
-│   └── pages.yml                    # Live interactive dashboard deployment to GitHub Pages
+│   └── cd.yml                       # Multi-arch (amd64/arm64) GHCR image publish pipeline
 ├── .env.example                     # Optional environment variable overrides
 ├── Makefile                         # Convenience targets (up, down, test, load-test)
 ├── docker-compose.yml               # Local build & run stack (7 services)
 ├── docker-compose.ghcr.yml          # Pre-built GHCR image stack
 ├── LICENSE                          # MIT License
 ├── README.md
-├── docs/dashboard-preview.svg       # UI preview with live anomaly toast
 ├── db/init.sql                      # TimescaleDB extension, 'logs' & 'anomalies' hypertables
 ├── load-tests/ingest_stress.js      # k6 stress test ramping to 5,000 concurrent VUs
 ├── scripts/load_test.py             # Zero-dependency Python load + anomaly spike generator
@@ -150,7 +155,6 @@ pulsestream/
   - `docker-build`: `docker compose config -q && docker compose build`
 - **CD ([.github/workflows/cd.yml](.github/workflows/cd.yml)):** Runs on push to `main` and version tags (`v*.*.*`):
   - Builds and pushes multi-architecture (`linux/amd64`, `linux/arm64`) images to GitHub Container Registry (`ghcr.io`) using `GITHUB_TOKEN` (no extra secrets required if you fork this repo).
-- **Live Demo ([.github/workflows/pages.yml](.github/workflows/pages.yml)):** Exports the Next.js dashboard and deploys it to GitHub Pages on every push to `main`.
 
 ---
 

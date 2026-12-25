@@ -1,5 +1,5 @@
-confluent-kafka==2.6.1
-numpy==2.2.0
-psycopg2-binary==2.9.10
-redis==5.2.0
-scikit-learn==1.6.0
+confluent-kafka>=2.6.0,<2.8.0
+numpy>=1.26.0,<2.2.0
+psycopg2-binary>=2.9.9,<2.10.0
+redis>=5.0.0,<6.0.0
+scikit-learn>=1.5.0,<1.7.0
