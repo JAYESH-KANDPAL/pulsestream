@@ -50,7 +50,13 @@ class SlidingWindowTracker:
 
 
 class AnomalyDetector:
-    """Trains and runs a Scikit-learn Isolation Forest on 60s sliding-window features."""
+    """Trains and runs a Scikit-learn Isolation Forest on 60s sliding-window features.
+
+    Also tracks baseline feature bounds so extreme out-of-distribution spikes
+    (which can saturate IsolationForest boundary leaves on small baselines)
+    are reliably detected, and keeps flagged anomalies out of the training
+    history to avoid baseline poisoning.
+    """
 
     def __init__(
         self,
@@ -67,6 +73,8 @@ class AnomalyDetector:
         self._history: deque[list[float]] = deque(maxlen=max_history)
         self._samples_since_fit = 0
         self._model: IsolationForest | None = None
+        self._latency_threshold: float | None = None
+        self._error_rate_baseline: float = 0.0
 
     def _fit_model(self) -> None:
         x_train = np.array(self._history, dtype=np.float64)
@@ -78,11 +86,22 @@ class AnomalyDetector:
         )
         model.fit(x_train)
         self._model = model
+
+        latencies = x_train[:, 0]
+        error_rates = x_train[:, 2]
+        lat_mean = float(np.mean(latencies))
+        lat_std = float(np.std(latencies))
+        lat_max = float(np.max(latencies))
+        self._latency_threshold = max(lat_mean + 5.0 * lat_std, lat_max * 2.0)
+        self._error_rate_baseline = float(np.mean(error_rates))
+
         self._samples_since_fit = 0
         logger.info(
-            "Trained IsolationForest model on %d sliding-window samples (contamination=%.3f)",
+            "Trained IsolationForest model on %d sliding-window samples "
+            "(contamination=%.3f, lat_threshold=%.1fms)",
             len(x_train),
             self.contamination,
+            self._latency_threshold,
         )
 
     def score_batch(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -102,17 +121,19 @@ class AnomalyDetector:
                 now=now,
             )
             metrics_list.append(m)
-            feat = [
-                float(m["latency_ms"]),
-                float(m["avg_latency"]),
-                float(m["error_rate"]),
-                float(m["request_volume"]),
-            ]
-            feature_rows.append(feat)
-            self._history.append(feat)
-            self._samples_since_fit += 1
+            feature_rows.append(
+                [
+                    float(m["latency_ms"]),
+                    float(m["avg_latency"]),
+                    float(m["error_rate"]),
+                    float(m["request_volume"]),
+                ]
+            )
 
         if self._model is None:
+            for feat in feature_rows:
+                self._history.append(feat)
+                self._samples_since_fit += 1
             if len(self._history) >= self.min_samples:
                 self._fit_model()
             return []
@@ -124,14 +145,26 @@ class AnomalyDetector:
         anomalies: list[dict[str, Any]] = []
         detected_at = datetime.now(timezone.utc)
 
-        for ev, m, pred, score in zip(events, metrics_list, preds, scores):
-            if pred == -1:
+        for ev, m, feat, pred, score in zip(
+            events, metrics_list, feature_rows, preds, scores
+        ):
+            is_if_anomaly = pred == -1
+            is_ood_latency = (
+                self._latency_threshold is not None
+                and float(m["latency_ms"]) > self._latency_threshold
+            )
+            is_ood_error = float(m["error_rate"]) > (self._error_rate_baseline + 0.25)
+
+            if is_if_anomaly or is_ood_latency or is_ood_error:
+                final_score = float(score)
+                if final_score >= 0:
+                    final_score = -0.1
                 anomalies.append(
                     {
                         "event_id": ev["event_id"],
                         "detected_at": detected_at,
                         "service_name": ev["service_name"],
-                        "anomaly_score": float(score),
+                        "anomaly_score": final_score,
                         "latency_ms": float(m["latency_ms"]),
                         "error_rate": float(m["error_rate"]),
                         "request_volume": int(m["request_volume"]),
@@ -144,6 +177,10 @@ class AnomalyDetector:
                         },
                     }
                 )
+            else:
+                # Only append normal samples to prevent baseline poisoning during outages
+                self._history.append(feat)
+                self._samples_since_fit += 1
 
         if self._samples_since_fit >= self.retrain_interval:
             self._fit_model()
