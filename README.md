@@ -2,7 +2,10 @@
 
 [![CI](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/ci.yml)
 [![CD](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml/badge.svg)](https://github.com/JAYESH-KANDPAL/pulsestream/actions/workflows/cd.yml)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/JAYESH-KANDPAL/pulsestream)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**One-Click Live Cloud Environment:** **[Launch PulseStream in GitHub Codespaces](https://codespaces.new/JAYESH-KANDPAL/pulsestream)** *(Automatically boots Kafka, TimescaleDB, Redis, Go API, Python ML Consumer, FastAPI WebSocket Bridge, and Next.js Dashboard in the browser with real streaming data—zero local installation required.)*
 
 **PulseStream** is a portable, fault-tolerant distributed log ingestion, time-series storage, and real-time ML anomaly detection platform. Clone and run it on **any machine** (Windows, macOS Intel/Apple Silicon, Linux, or cloud VM) with a single command. All metrics, charts, and anomaly alerts on the dashboard are streamed live from TimescaleDB and Redis Pub/Sub—never simulated or hardcoded.
 
@@ -44,7 +47,7 @@ Expose ports `3000` (Dashboard), `8000` (WebSocket Bridge), and `8080` (Ingestio
 Once the containers are healthy, open:
 - **Live Dashboard:** `http://localhost:3000` (auto-detects `window.location.hostname`, so it also works on remote VMs/LAN)
 - **Go Ingestion API:** `http://localhost:8080/health`
-- **WebSocket Bridge:** `ws://localhost:8000/health` (`ws://localhost:8000/ws`)
+- **WebSocket Bridge:** `http://localhost:8000/health` (`ws://localhost:8000/ws`)
 
 ### Send Traffic & Trigger Live ML Anomalies
 

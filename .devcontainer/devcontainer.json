@@ -1,0 +1,26 @@
+{
+  "name": "PulseStream Full Stack",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    }
+  },
+  "forwardPorts": [3000, 8000, 8080],
+  "portsAttributes": {
+    "3000": {
+      "label": "PulseStream Dashboard",
+      "onAutoForward": "openBrowser"
+    },
+    "8000": {
+      "label": "WebSocket Bridge",
+      "onAutoForward": "silent"
+    },
+    "8080": {
+      "label": "Go Ingestion API",
+      "onAutoForward": "silent"
+    }
+  },
+  "postStartCommand": "docker compose -f docker-compose.ghcr.yml up -d || docker compose up -d"
+}
